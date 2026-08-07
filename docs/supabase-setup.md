@@ -39,7 +39,7 @@ No schema changes, no RLS changes, no redeploys to any of this. Everything ACT c
 
 ---
 
-## Part 2 — ACT — Audit & CAPA Tracker (migrations 0022–0029)
+## Part 2 — ACT — Audit & CAPA Tracker (migrations 0022–0030)
 
 Migration files live in `supabase/migrations/` in the ACT repo and were applied via MCP. Everything below is `act_`-prefixed and additive.
 
@@ -109,6 +109,20 @@ pg_cron runs in UTC, so each job has two slots and the functions gate on Berlin 
 - `act-daily-slot-a/b`: 04:30 + 05:30 UTC daily → runs once at 06:30 Berlin.
 - `act-digest-slot-a/b`: 05:00 + 06:00 UTC Monday → runs once at 07:00 Berlin.
 The job commands call the Edge Functions via `net.http_post` with the public anon key (only to pass the JWT gate; all privileged reads use the runtime service key inside the functions). Extensions `pg_cron` and `pg_net` were enabled for this (additive, project-level).
+
+### Demo data (0030) — REMOVABLE
+`0030_seed_act_demo_data.sql` loads `docs/seed-data.md` as one removable migration ("today" for all state logic = 07 Aug 2026). It is the **single sanctioned exception** to the no-direct-status-edit rule: it is historical backfill, so it sets the transaction-local `act.workflow` GUC and inserts rows with their stated statuses and dates. Everywhere else, statuses move only through the workflow functions.
+
+Contents: 8 audits (AUD-001..008 — 6 issued, 1 planned, 1 postponed with reason) · 23 findings across all four classifications · 18 CAPAs (CAPA-001..018 — 9 closed, 6 in_progress, 1 effectiveness_check, 1 plan_submitted, 1 awaiting_plan; 1 reopened; 1 Mode B `auditor_entered`) · 28 actions (18 verified, 1 done awaiting verification, 7 in_progress, 2 draft) · 4 extension requests (3 approved, 1 open) · 5 comments · 110 backfilled change-log rows. Sequences finish at 8 / 18, so the next live records are AUD-009 and CAPA-019.
+
+Implementation notes:
+- Rows are inserted one statement at a time inside ordered loops on purpose: codes come from sequences and `finding_no` / `action_no` are computed as max+1 in BEFORE INSERT triggers, so insertion order **is** the numbering. Everything downstream is referenced by `audit_code` / `capa_code`, never by a hardcoded uuid.
+- Extended actions are inserted with their **original** due date; the extension request is filed next (`act_extension_requests_before_insert` snapshots `old_due_date` from the action row and ignores whatever the caller passes), and only then is the due date moved. Filing the request after the move would have recorded the new date as the old one.
+- Plant aliases resolve at run time: `P1` = the unique active plant with `country` = Poland; `P2..P5` = the next four active plants by `plant_id` ascending. Resolved mapping is printed via `RAISE NOTICE`, along with any active plant the dataset does not use.
+- Guarded: refuses to run if `act_audits` / `act_capas` are non-empty, if either code sequence has been used, or if `z.hatquai@gmail.com` is not yet linked to an `auth.users` id (every attribution column points at him). Asserts the final sequence state before finishing.
+- No evidence files are seeded — `done` and `verified` actions stand without attachments.
+
+**To remove:** `delete from public.act_change_log where entity_type in ('audit','finding','capa','action','extension_request');` then `truncate public.act_audits, public.act_capas cascade;` — safe only while no real ACT data has been entered.
 
 ### Invariants
 - Statuses never change by direct table edit — guard triggers raise unless the `act.workflow` GUC is set by a workflow function in the same transaction.
