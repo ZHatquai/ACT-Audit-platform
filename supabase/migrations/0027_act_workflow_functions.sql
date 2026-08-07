@@ -381,6 +381,12 @@ begin
     raise exception 'only a CAPA in effectiveness check can be recorded (current status: %)', v_capa.status;
   end if;
 
+  if p_passed and exists (
+    select 1 from public.act_actions where capa_id = p_capa_id and status <> 'verified'
+  ) then
+    raise exception 'this CAPA has actions that are not verified — it cannot pass its effectiveness check';
+  end if;
+
   perform set_config('act.workflow', 'on', true);
   if p_passed then
     update public.act_capas
@@ -472,6 +478,17 @@ begin
   end if;
   select * into v_action from public.act_actions where id = v_req.action_id for update;
   select capa_code into v_capa_code from public.act_capas where id = v_action.capa_id;
+
+  if p_approve then
+    -- the action may have completed (or another extension moved its date)
+    -- since the request was filed — approving then would rewrite history
+    if v_action.status <> 'in_progress' then
+      raise exception 'this action is no longer in progress — the request can only be rejected';
+    end if;
+    if v_req.proposed_due_date <= v_action.due_date then
+      raise exception 'the proposed date (%) is not after the action''s current due date (%) — reject this request', v_req.proposed_due_date, v_action.due_date;
+    end if;
+  end if;
 
   perform set_config('act.workflow', 'on', true);
   if p_approve then

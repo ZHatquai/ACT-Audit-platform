@@ -38,7 +38,11 @@ create table public.act_change_log (
   entity_type text not null,
   entity_id   uuid not null,
   event       text not null,
-  actor       uuid default auth.uid() references auth.users(id) on delete set null,
+  -- plain uuid, deliberately NOT an auth.users FK: the log is immutable, and
+  -- an ON DELETE SET NULL cascade would be blocked by the immutability
+  -- trigger, making auth users undeletable project-wide. Historical
+  -- attribution keeps the uuid; display resolves via act_user_email.
+  actor       uuid default auth.uid(),
   details     jsonb not null default '{}'::jsonb,
   created_at  timestamptz not null default now()
 );
@@ -71,8 +75,9 @@ as $$
   values (p_entity_type, p_entity_id, p_event, auth.uid(), coalesce(p_details, '{}'::jsonb));
 $$;
 
-revoke all on function act_private.log_event(text, uuid, text, jsonb) from public, anon;
-grant execute on function act_private.log_event(text, uuid, text, jsonb) to authenticated, service_role;
+-- No grants at all: every caller is a SECURITY DEFINER function running as
+-- the owner, which needs none. Nothing else may forge log rows.
+revoke all on function act_private.log_event(text, uuid, text, jsonb) from public, anon, authenticated;
 
 -- ---------------------------------------------------------------------------
 -- Override audit trigger — AFTER UPDATE on act_audits / act_findings /
@@ -123,8 +128,12 @@ alter table public.act_notification_log enable row level security;
 revoke all on public.act_notification_log from anon;
 revoke insert, update, delete on public.act_notification_log from authenticated;
 
-create index act_notification_log_dedupe_idx
-  on public.act_notification_log (kind, entity_id, recipient_email);
+-- UNIQUE: the idempotency contract lives in the database, not just in the
+-- Edge Functions' check-then-insert. Kinds carry their occurrence
+-- discriminator (due date, updated_at, reopen count, ISO week), so a
+-- legitimate repeat is a distinct kind and a true duplicate collides.
+create unique index act_notification_log_dedupe_idx
+  on public.act_notification_log (kind, coalesce(entity_id, '00000000-0000-0000-0000-000000000000'::uuid), recipient_email);
 
 create policy act_notification_log_admin_select on public.act_notification_log
   for select to authenticated

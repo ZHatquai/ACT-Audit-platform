@@ -76,7 +76,9 @@ async function alreadySent(db: SupabaseClient, kind: string, entityId: string | 
 }
 
 async function logSend(db: SupabaseClient, kind: string, entityId: string | null, to: string) {
-  await db.from('act_notification_log').insert({ kind, entity_id: entityId, recipient_email: to });
+  const { error } = await db.from('act_notification_log').insert({ kind, entity_id: entityId, recipient_email: to });
+  // 23505 = a concurrent run already logged this send — benign (UNIQUE backstop)
+  if (error && error.code !== '23505') console.error(`log insert failed: ${error.message}`);
 }
 
 Deno.serve(async (req) => {

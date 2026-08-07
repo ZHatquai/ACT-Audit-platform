@@ -39,13 +39,13 @@ No schema changes, no RLS changes, no redeploys to any of this. Everything ACT c
 
 ---
 
-## Part 2 — ACT — Audit & CAPA Tracker (migrations 0022–0028)
+## Part 2 — ACT — Audit & CAPA Tracker (migrations 0022–0029)
 
 Migration files live in `supabase/migrations/` in the ACT repo and were applied via MCP. Everything below is `act_`-prefixed and additive.
 
 ### Authorization plumbing (0022)
 - Schema `act_private` with SECURITY DEFINER helpers reading `act_user_roles` as owner (no policy recursion): `auth_act_role()`, `auth_act_plant_id()`, `auth_act_is_admin()`, `auth_act_is_auditor()` (true for auditor **or** admin — admin is a superset), `auth_act_manages_plant(text)`.
-- `act_user_roles`: `email` text PK (lowercase-enforced), `user_id` uuid → auth.users ON DELETE SET NULL, `role` in ('ehs_admin','ehs_auditor','plant_ehs_rep'), `plant_id` → tc_plants (required iff rep), `created_at`. RLS: reps read own row; auditors/admin read all; admin insert/update/delete.
+- `act_user_roles`: `email` text PK (lowercase-enforced), `user_id` uuid → auth.users ON DELETE SET NULL, `role` in ('ehs_admin','ehs_auditor','plant_ehs_rep'), `plant_id` → tc_plants (required iff rep), `created_at`. RLS: reps read own row; auditors/admin read all; admin insert/update/delete. Bootstrap: the global EHS lead (z.hatquai@gmail.com) is seeded as ehs_admin with user_id NULL — without it no API caller could create the first role row; `handle_new_act_user` links it on first sign-in.
 - Trigger `on_auth_user_created_act` on auth.users → `handle_new_act_user()` — second, additive trigger alongside `on_auth_user_created_ec`; links pending rows by case-insensitive email.
 - `act_link_pending_users()` — admin-callable backfill. `act_admin_link_user(p_email)` — single-email variant for the invite Edge Function (service role or admin).
 - `act_list_plants()` — the only ACT read path into tc_plants (any ACT role; returns plant_id, plant_name, state).
@@ -53,11 +53,11 @@ Migration files live in `supabase/migrations/` in the ACT repo and were applied 
 
 ### Master data + logs (0023)
 - `act_areas`: name unique, active boolean (deactivate, never delete). Seeded with the 10 spec areas. RLS: any ACT role reads; admin insert/update; no delete.
-- `act_change_log`: entity_type, entity_id, event, actor (default auth.uid(), SET NULL), details jsonb, created_at. Written ONLY by workflow functions (`act_private.log_event`) and the override audit trigger `act_log_override()` (AFTER UPDATE on audits/findings/capas/actions: when a change bypassed the workflow flag and the actor is auditor/admin, the field diff lands as `override_edit`; rep draft-window edits are not overrides and are not logged). Immutable (`act_block_mutation` trigger blocks UPDATE/DELETE for everyone). RLS: auditors/admin read; nobody inserts via API.
-- `act_notification_log`: kind, entity_id, recipient_email, sent_at. Edge Functions (service role) only; immutable; admin reads. Dedupe index on (kind, entity_id, recipient_email).
+- `act_change_log`: entity_type, entity_id, event, actor (plain uuid default auth.uid() — deliberately NOT an auth.users FK: a SET NULL cascade would be blocked by the immutability trigger and make auth users undeletable; display resolves via `act_user_email`), details jsonb, created_at. Written ONLY by workflow functions (`act_private.log_event`) and the override audit trigger `act_log_override()` (AFTER UPDATE on audits/findings/capas/actions: when a change bypassed the workflow flag and the actor is auditor/admin, the field diff lands as `override_edit`; rep draft-window edits are not overrides and are not logged). Immutable (`act_block_mutation` trigger blocks UPDATE/DELETE for everyone). RLS: auditors/admin read; nobody inserts via API.
+- `act_notification_log`: kind, entity_id, recipient_email, sent_at. Edge Functions (service role) only; immutable; admin reads. UNIQUE dedupe index on (kind, coalesce(entity_id), recipient_email) — the idempotency contract lives in the database; kinds carry their occurrence discriminator (due date, updated_at, reopen count, ISO week) so legitimate repeats are distinct kinds.
 
 ### Core tables (0024–0026)
-All RLS-enabled with explicit policies; `revoke all from anon` for depth; FKs to tc_plants are read-only references.
+All RLS-enabled with explicit policies; `revoke all from anon` for depth; FKs to tc_plants are read-only references. Reference codes pad to 3 digits but widen naturally past 999 (non-truncating). Each `*_files` table CHECK-constrains `file_path` into its own parent's storage prefix (`audits/{id}/…` etc.), so a metadata row can never point at another entity's files.
 
 - `act_audits` (0024): audit_code `AUD-###` from `act_audit_code_seq` (trigger-assigned, user input overwritten), plant_id, audit_type internal/external (+external_body), standard default 'ISO 14001', scheduled_start/end, lead_auditor, scope, status (planned/in_progress/conducted/issued/postponed/cancelled), status_reason, issued_at, created_by, timestamps. Guard trigger: code/created immutable; status + status_reason + issued_at only via workflow functions. RLS: rep SELECT own plant; auditor/admin SELECT/INSERT/UPDATE all; no DELETE.
 - `act_audit_files` (0024): rep SELECT own plant; auditor SELECT/INSERT; admin DELETE.
@@ -90,6 +90,9 @@ All SECURITY DEFINER, `search_path = public, pg_temp`, EXECUTE granted to authen
 ### Storage (0028)
 - Private bucket `act-files`; paths `audits/{id}/…`, `findings/{id}/…`, `actions/{id}/…`.
 - Policies on storage.objects scoped to `bucket_id = 'act-files'` only: SELECT auditor/admin all, rep via `act_private.storage_rep_can_read(name)` (parent row must be own plant; finding files additionally require the audit issued); INSERT via `act_private.storage_can_insert(name)` (auditor/admin any valid parent; rep only `actions/…` for own-plant open CAPAs); DELETE admin only; no UPDATE.
+
+### Hardening (0029)
+EXECUTE revoked from public/anon/authenticated on all 16 ACT trigger functions (`act_*_before_insert`, `act_*_guard_update`, `act_capas_after_insert`, `act_extension_requests_after_insert`, `act_touch_updated_at`, `act_block_mutation`, `act_log_override`, `handle_new_act_user`) — removes them from the exposed `/rest/v1/rpc` surface per the security advisor; triggers still fire (privilege is checked at CREATE TRIGGER time). Mirrors the ec_ hardening pass (0013).
 
 ### Edge Functions (act-*)
 | Function | Purpose | Secrets used |

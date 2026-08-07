@@ -31,6 +31,13 @@ revoke all on public.act_user_roles from anon;
 
 create index act_user_roles_user_id_idx on public.act_user_roles (user_id);
 
+-- Bootstrap: without a seeded admin no API caller could ever create the first
+-- role row (every write path is admin-gated). The global EHS lead is seeded
+-- here with user_id NULL; handle_new_act_user links it on first sign-in.
+insert into public.act_user_roles (email, role)
+values ('z.hatquai@gmail.com', 'ehs_admin')
+on conflict (email) do nothing;
+
 -- ---------------------------------------------------------------------------
 -- SECURITY DEFINER helpers — read act_user_roles as owner (no policy recursion)
 -- ---------------------------------------------------------------------------

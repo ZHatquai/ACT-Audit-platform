@@ -131,11 +131,12 @@ Deno.serve(async (req) => {
   const capaLink = (id: string) => `${site}/capas/${id}`;
 
   // Each handler re-verifies the event and returns sends to perform.
-  // dedupeKind is what lands in act_notification_log.kind; oneShot kinds are
-  // deduped forever, others within a 10-minute window (legitimate repeats).
+  // dedupeKind is what lands in act_notification_log.kind. Repeatable events
+  // carry an occurrence discriminator (the row's updated_at / reopen_count),
+  // so a duplicate invoke collides in the log while a legitimate repeat is a
+  // distinct kind. The log has a UNIQUE index on (kind, entity, recipient).
   let sends: { to: string; subject: string; html: string }[] = [];
   let dedupeKind = kind;
-  let oneShot = true;
   let logEntityId = entityId;
 
   const fmt = (d: string | null) => (d ? d : '—');
@@ -201,7 +202,7 @@ Deno.serve(async (req) => {
     if (!capa) return json({ ok: false, message: 'event not verified' }, 409, origin);
     if (kind === 'plan_submitted') {
       if (capa.status !== 'plan_submitted') return json({ ok: false, message: 'event not verified' }, 409, origin);
-      oneShot = false;
+      dedupeKind = `plan_submitted:${capa.updated_at}`;
       sends = (await responsibleEmails(db, capa)).map((to) => ({
         to,
         subject: `${capa.capa_code} — plan submitted for approval`,
@@ -212,7 +213,7 @@ Deno.serve(async (req) => {
       }));
     } else if (kind === 'plan_returned') {
       if (capa.status !== 'awaiting_plan') return json({ ok: false, message: 'event not verified' }, 409, origin);
-      oneShot = false;
+      dedupeKind = `plan_returned:${capa.updated_at}`;
       const { data: comments } = await db.from('act_comments').select('body, created_at').eq('capa_id', entityId)
         .like('body', 'Plan returned:%').order('created_at', { ascending: false }).limit(1);
       const reason = comments && comments.length ? comments[0].body.replace(/^Plan returned:\s*/, '') : '';
@@ -227,7 +228,7 @@ Deno.serve(async (req) => {
       }));
     } else if (kind === 'plan_approved') {
       if (capa.status !== 'in_progress') return json({ ok: false, message: 'event not verified' }, 409, origin);
-      oneShot = false;
+      dedupeKind = `plan_approved:${capa.updated_at}`;
       sends = (await repEmails(db, capa.plant_id)).map((to) => ({
         to,
         subject: `${capa.capa_code} — plan approved`,
@@ -262,7 +263,7 @@ Deno.serve(async (req) => {
     }
     const { data: capa } = await db.from('act_capas').select('*').eq('id', action.capa_id).maybeSingle();
     if (!capa) return json({ ok: false, message: 'event not verified' }, 409, origin);
-    oneShot = false;
+    dedupeKind = `action_rejected:${action.updated_at}`;
     sends = (await repEmails(db, capa.plant_id)).map((to) => ({
       to,
       subject: `${capa.capa_code} — action ${action.action_no} rejected`,
@@ -330,20 +331,23 @@ Deno.serve(async (req) => {
   }
 
   // ---------------------------------------------------------------------
-  // Idempotent send: consult act_notification_log per recipient
+  // Idempotent send: consult act_notification_log per recipient. The UNIQUE
+  // index backstops the check — a concurrent duplicate fails the insert
+  // (23505) and is counted as skipped, never double-logged.
   // ---------------------------------------------------------------------
   let sent = 0;
   let skipped = 0;
   for (const s of sends) {
-    let q = db.from('act_notification_log').select('id').eq('kind', dedupeKind).eq('entity_id', logEntityId).eq('recipient_email', s.to);
-    if (!oneShot) q = q.gte('sent_at', new Date(Date.now() - 10 * 60 * 1000).toISOString());
-    const { data: existing } = await q.limit(1);
+    const { data: existing } = await db.from('act_notification_log').select('id')
+      .eq('kind', dedupeKind).eq('entity_id', logEntityId).eq('recipient_email', s.to).limit(1);
     if (existing && existing.length > 0) {
       skipped++;
       continue;
     }
     if (await sendEmail(s.to, s.subject, s.html)) {
-      await db.from('act_notification_log').insert({ kind: dedupeKind, entity_id: logEntityId, recipient_email: s.to });
+      const { error: logErr } = await db.from('act_notification_log')
+        .insert({ kind: dedupeKind, entity_id: logEntityId, recipient_email: s.to });
+      if (logErr && logErr.code !== '23505') console.error(`log insert failed: ${logErr.message}`);
       sent++;
     }
   }

@@ -27,11 +27,23 @@ create index act_findings_audit_idx on public.act_findings (audit_id);
 create index act_findings_area_idx on public.act_findings (area_id);
 
 -- BEFORE INSERT: per-audit finding number in entry order + requires_capa rule.
+-- Locks the parent audit row first: this serializes concurrent finding entry
+-- (no duplicate finding_no) AND conflicts with act_issue_audit's FOR UPDATE,
+-- so a finding can never slip into an audit mid-issue; the status is
+-- re-checked after the lock is granted.
 create or replace function public.act_findings_before_insert()
 returns trigger language plpgsql
 set search_path = public, pg_temp
 as $$
+declare
+  v_audit_status text;
 begin
+  select status into v_audit_status
+  from public.act_audits where id = new.audit_id for update;
+  if current_setting('act.workflow', true) is distinct from 'on'
+     and v_audit_status is distinct from 'conducted' then
+    raise exception 'findings can be added only while the audit is conducted (current status: %)', v_audit_status;
+  end if;
   new.finding_no := coalesce(
     (select max(finding_no) from public.act_findings where audit_id = new.audit_id), 0
   ) + 1;
@@ -54,6 +66,7 @@ returns trigger language plpgsql
 set search_path = public, pg_temp
 as $$
 begin
+  new.id := old.id;
   new.audit_id := old.audit_id;
   new.finding_no := old.finding_no;
   new.created_at := old.created_at;
@@ -116,7 +129,9 @@ create table public.act_finding_files (
   file_path   text not null,
   file_name   text not null,
   uploaded_by uuid default auth.uid() references auth.users(id) on delete set null,
-  created_at  timestamptz not null default now()
+  created_at  timestamptz not null default now(),
+  constraint act_finding_files_path_matches_parent
+    check (file_path like 'findings/' || finding_id::text || '/%')
 );
 
 alter table public.act_finding_files enable row level security;

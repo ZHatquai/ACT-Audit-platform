@@ -41,8 +41,13 @@ create or replace function public.act_audits_before_insert()
 returns trigger language plpgsql
 set search_path = public, pg_temp
 as $$
+declare
+  v_n bigint;
 begin
-  new.audit_code := 'AUD-' || lpad(nextval('public.act_audit_code_seq')::text, 3, '0');
+  -- non-truncating pad: lpad() would cut '1000' to '100' — codes must widen
+  -- past 999 naturally
+  v_n := nextval('public.act_audit_code_seq');
+  new.audit_code := 'AUD-' || lpad(v_n::text, greatest(3, length(v_n::text)), '0');
   if current_setting('act.workflow', true) is distinct from 'on' then
     new.status := 'planned';
     new.status_reason := null;
@@ -63,8 +68,12 @@ returns trigger language plpgsql
 set search_path = public, pg_temp
 as $$
 begin
+  new.id := old.id;
   new.audit_code := old.audit_code;
-  new.created_by := old.created_by;
+  -- revert edits, but let the auth.users ON DELETE SET NULL cascade through
+  if new.created_by is not null then
+    new.created_by := old.created_by;
+  end if;
   new.created_at := old.created_at;
   if current_setting('act.workflow', true) is distinct from 'on' then
     if new.status is distinct from old.status then
@@ -117,7 +126,10 @@ create table public.act_audit_files (
   file_path   text not null,
   file_name   text not null,
   uploaded_by uuid default auth.uid() references auth.users(id) on delete set null,
-  created_at  timestamptz not null default now()
+  created_at  timestamptz not null default now(),
+  -- a metadata row may only point inside its own parent's storage prefix
+  constraint act_audit_files_path_matches_parent
+    check (file_path like 'audits/' || audit_id::text || '/%')
 );
 
 alter table public.act_audit_files enable row level security;

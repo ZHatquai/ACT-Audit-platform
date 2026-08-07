@@ -197,7 +197,9 @@ Deno.serve(async (req) => {
     if (existing && existing.length > 0) { skipped++; continue; }
 
     if (await sendEmail(user.email, `ACT weekly digest — ${today}`, renderDigest('Your week in ACT', content))) {
-      await db.from('act_notification_log').insert({ kind: weekKind, entity_id: null, recipient_email: user.email });
+      const { error: logErr } = await db.from('act_notification_log')
+        .insert({ kind: weekKind, entity_id: null, recipient_email: user.email });
+      if (logErr && logErr.code !== '23505') console.error(`log insert failed: ${logErr.message}`);
       sent++;
     }
   }

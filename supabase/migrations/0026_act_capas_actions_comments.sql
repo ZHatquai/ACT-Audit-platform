@@ -49,8 +49,12 @@ create or replace function public.act_capas_before_insert()
 returns trigger language plpgsql
 set search_path = public, pg_temp
 as $$
+declare
+  v_n bigint;
 begin
-  new.capa_code := 'CAPA-' || lpad(nextval('public.act_capa_code_seq')::text, 3, '0');
+  -- non-truncating pad: lpad() would cut '1000' to '100'
+  v_n := nextval('public.act_capa_code_seq');
+  new.capa_code := 'CAPA-' || lpad(v_n::text, greatest(3, length(v_n::text)), '0');
   if current_setting('act.workflow', true) is distinct from 'on' then
     new.status := 'awaiting_plan';
     new.entry_mode := 'assigned';
@@ -58,7 +62,9 @@ begin
     new.effectiveness_check_date := null;
     new.effectiveness_result := null;
     new.closed_at := null;
-    if new.plan_due_date is null then
+    -- plan_due_date is auditor-owned: reps always get the +14 default,
+    -- auditors may set it at creation
+    if new.plan_due_date is null or act_private.auth_act_role() = 'plant_ehs_rep' then
       new.plan_due_date := current_date + 14;
     end if;
   end if;
@@ -102,10 +108,14 @@ as $$
 declare
   v_role text;
 begin
+  new.id := old.id;
   new.capa_code := old.capa_code;
   new.finding_id := old.finding_id;
   new.entry_mode := old.entry_mode;
-  new.created_by := old.created_by;
+  -- revert edits, but let the auth.users ON DELETE SET NULL cascade through
+  if new.created_by is not null then
+    new.created_by := old.created_by;
+  end if;
   new.created_at := old.created_at;
 
   if current_setting('act.workflow', true) = 'on' then
@@ -220,7 +230,24 @@ create or replace function public.act_actions_before_insert()
 returns trigger language plpgsql
 set search_path = public, pg_temp
 as $$
+declare
+  v_capa_status text;
 begin
+  -- lock the parent CAPA row: serializes concurrent inserts (action numbers
+  -- never collide) and closes the race against a concurrent plan approval —
+  -- the status is re-checked after the lock is granted, which the INSERT
+  -- policies alone cannot do under READ COMMITTED
+  select status into v_capa_status
+  from public.act_capas where id = new.capa_id for update;
+  if current_setting('act.workflow', true) is distinct from 'on' then
+    if act_private.auth_act_role() = 'plant_ehs_rep' then
+      if v_capa_status is distinct from 'awaiting_plan' then
+        raise exception 'actions can be added only while the CAPA is awaiting a plan';
+      end if;
+    elsif v_capa_status not in ('awaiting_plan','plan_submitted') then
+      raise exception 'actions can be added only while the plan is open (current status: %)', v_capa_status;
+    end if;
+  end if;
   new.action_no := coalesce(
     (select max(action_no) from public.act_actions where capa_id = new.capa_id), 0
   ) + 1;
@@ -247,6 +274,7 @@ declare
   v_role text;
   v_capa_status text;
 begin
+  new.id := old.id;
   new.capa_id := old.capa_id;
   new.action_no := old.action_no;
   new.created_at := old.created_at;
@@ -260,7 +288,10 @@ begin
   end if;
   new.done_at := old.done_at;
   new.verified_at := old.verified_at;
-  new.verified_by := old.verified_by;
+  -- revert edits, but let the auth.users ON DELETE SET NULL cascade through
+  if new.verified_by is not null then
+    new.verified_by := old.verified_by;
+  end if;
   new.last_rejection_comment := old.last_rejection_comment;
 
   v_role := act_private.auth_act_role();
@@ -314,9 +345,19 @@ create policy act_actions_rep_insert on public.act_actions
       and act_private.auth_act_manages_plant(c.plant_id)
   ));
 
+-- Auditor inserts only while the plan is open: an action added later would be
+-- a permanently stuck draft (act_approve_plan activates drafts only from
+-- plan_submitted). Mode B backfill goes through act_enter_approved_capa,
+-- which runs as the definer owner and is unaffected by this policy.
 create policy act_actions_auditor_insert on public.act_actions
   for insert to authenticated
-  with check (act_private.auth_act_is_auditor());
+  with check (
+    act_private.auth_act_is_auditor()
+    and exists (
+      select 1 from public.act_capas c
+      where c.id = capa_id and c.status in ('awaiting_plan','plan_submitted')
+    )
+  );
 
 create policy act_actions_rep_update on public.act_actions
   for update to authenticated
@@ -355,7 +396,9 @@ create table public.act_action_files (
   file_path   text not null,
   file_name   text not null,
   uploaded_by uuid default auth.uid() references auth.users(id) on delete set null,
-  created_at  timestamptz not null default now()
+  created_at  timestamptz not null default now(),
+  constraint act_action_files_path_matches_parent
+    check (file_path like 'actions/' || action_id::text || '/%')
 );
 
 alter table public.act_action_files enable row level security;
@@ -407,9 +450,13 @@ create table public.act_extension_requests (
   justification     text not null check (btrim(justification) <> ''),
   status            text not null default 'open' check (status in ('open','approved','rejected')),
   decision_comment  text,
-  created_by        uuid default auth.uid() references auth.users(id) on delete set null,
+  -- plain uuids, deliberately NOT auth.users FKs: the update guard blocks
+  -- every non-workflow UPDATE, which would also block an ON DELETE SET NULL
+  -- cascade and make auth users undeletable project-wide. Historical
+  -- attribution keeps the uuid; display resolves via act_user_email.
+  created_by        uuid default auth.uid(),
   created_at        timestamptz not null default now(),
-  decided_by        uuid references auth.users(id) on delete set null,
+  decided_by        uuid,
   decided_at        timestamptz
 );
 comment on table public.act_extension_requests is
@@ -514,7 +561,10 @@ create policy act_extension_requests_auditor_insert on public.act_extension_requ
 create table public.act_comments (
   id         uuid primary key default gen_random_uuid(),
   capa_id    uuid not null references public.act_capas(id) on delete cascade,
-  author     uuid default auth.uid() references auth.users(id) on delete set null,
+  -- plain uuid, deliberately NOT an auth.users FK: comments are immutable and
+  -- an ON DELETE SET NULL cascade would be blocked by the immutability
+  -- trigger, making the author's auth user undeletable project-wide.
+  author     uuid default auth.uid(),
   body       text not null check (btrim(body) <> ''),
   created_at timestamptz not null default now()
 );
