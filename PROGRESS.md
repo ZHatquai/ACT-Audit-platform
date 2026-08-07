@@ -4,21 +4,19 @@
 > anything. Update it at every save point. Replace content — do not append.
 > History lives in git.
 
-**Session:** 0 — build not started
-**Last updated:** 07 August 2026 — by Project Governor, pre-build
+**Session:** 1 — first build session
+**Last updated:** 07 August 2026 — by Claude Code, session 1
 **Live URL:** none yet [Rule: fill in after the first successful deploy]
 
 ## Current state
-Nothing built. Repo contains CLAUDE.md, PROGRESS.md, product-spec.md, supabase-setup.md (current through the Roadmap build, migration 0021), the-corporate-brand SKILL.md (brand skill — installed in session 1). GitHub repo created by the builder; Netlify connection not yet confirmed.
+First Session Setup complete: docs/ created, product-spec.md moved to docs/, the-corporate-brand skill installed at .claude/skills/the-corporate-brand/SKILL.md. Live Supabase schema verified via MCP: all shared objects through migration 0021 present and untouched; no act_ objects exist yet. supabase-setup.md was NOT in the repo upload (see Known issues) — it is being regenerated from the live schema this session.
 [Rule: this section describes what exists and works right now — never what is planned. Completed checklist items get absorbed here in compressed form.]
 
 ## Last session
-None — the first build session has not happened yet.
+Session 1 (in progress): First Session Setup, live-schema verification, database build, Edge Functions, frontend.
 [Rule: 3–5 lines maximum. Replace each session — what was built, changed, or fixed.]
 
 ## Remaining work
-- [ ] First Session Setup: create docs/, move product-spec.md and supabase-setup.md, install the the-corporate-brand skill, commit (see CLAUDE.md Session Protocol)
-- [ ] Connect to Supabase project "The Corporate Space", read docs/supabase-setup.md, and verify the live schema via MCP before any database work
 - [ ] Create ACT auth plumbing + all act_ tables, RLS policies, guard/audit triggers, and code sequences; append the ACT section to docs/supabase-setup.md
 - [ ] Build the workflow functions and the private act-files bucket with storage policies; deploy act-invite-user
 - [ ] Re-run the existing-tools verification matrix — Supplier Portal, Emissions Platform, and Roadmap behavior unchanged (spec acceptance criterion 3)
@@ -48,10 +46,14 @@ None — the first build session has not happened yet.
 [Rule: completed items leave this list and are absorbed into Current state. This list only shrinks.]
 
 ## Build decisions
-None yet.
+- This session develops on branch claude/details-review-meepo8 per the session's explicit branch instruction; the builder merges to main to trigger Netlify. CLAUDE.md's push-to-main applies once work is merged.
+- The brand skill file was not in the repo root; it was installed into .claude/skills/the-corporate-brand/ from the builder's user-level skill of the same name (identical content).
+- docs/supabase-setup.md is regenerated from the live schema (verified via MCP) because the seeded copy was never uploaded; pre-ACT state is documented as observed live, through migration 0021.
 [Rule: one line per decision made during the build that is not in the spec — prompt structures, field formats, naming choices, library picks. Future sessions depend on these to stay consistent.]
 
 ## Known issues
+- supabase-setup.md (Roadmap build, through migration 0021) was never uploaded to the repo despite the pre-build checklist — regenerated from the live schema this session; builder should compare with the Roadmap's copy if discrepancies surface.
+- tc_plants contains a sixth row, TC-FAC-006 "TEst" (state Active) — a leftover test plant from another tool's build. It will appear in ACT plant dropdowns via act_list_plants. tc_plants is protected (no writes by ACT); builder should clean it up from whichever tool owns plant management.
 - Supabase plan is Free (builder decision for testing): the project pauses after ~1 week idle, which stops the scheduled jobs and breaks all four tools — wake it in the dashboard if REST calls fail.
 - Builder pre-rollout task: upgrade "The Corporate Space" to Pro before production use (manual billing step).
 - Builder pre-rollout task: brief the DPO and check works-council expectations for a task-tracking internal tool.
