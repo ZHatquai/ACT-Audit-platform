@@ -1,0 +1,124 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* The Corporate — brand base. Square corners, hairline borders, no shadows. */
+@layer base {
+  html {
+    background: #f2f2f2;
+  }
+  body {
+    @apply font-body font-light text-ink bg-chalk antialiased;
+    font-size: 15px;
+    line-height: 1.75;
+  }
+  * {
+    border-radius: 0 !important;
+  }
+  a {
+    @apply underline text-ink;
+  }
+}
+
+@layer components {
+  .tc-h1 {
+    @apply font-display font-bold text-ink;
+    font-size: 34px;
+    line-height: 1.05;
+    letter-spacing: -0.01em;
+  }
+  .tc-h2 {
+    @apply font-display font-normal text-ink;
+    font-size: 26px;
+    line-height: 1.15;
+  }
+  .tc-h3 {
+    @apply font-body font-medium uppercase text-ink;
+    font-size: 15px;
+    letter-spacing: 0.08em;
+    line-height: 1.3;
+  }
+  .tc-subhead {
+    @apply font-body font-medium uppercase text-stone;
+    font-size: 12px;
+    letter-spacing: 0.16em;
+  }
+  .tc-label {
+    @apply font-body font-normal uppercase text-stone;
+    font-size: 11px;
+    letter-spacing: 0.12em;
+  }
+  .tc-card {
+    @apply bg-linen border-hairline border-stone p-6;
+  }
+  .tc-card-elevated {
+    @apply bg-white border-hairline border-stone/35 p-6;
+  }
+  .tc-btn-primary {
+    @apply font-body font-medium uppercase bg-ink text-chalk cursor-pointer border-0 px-6 py-3 inline-block text-center no-underline;
+    font-size: 12px;
+    letter-spacing: 0.1em;
+  }
+  .tc-btn-primary:hover {
+    background: #1a1a1a;
+  }
+  .tc-btn-primary:disabled {
+    @apply bg-stone cursor-not-allowed;
+  }
+  .tc-btn-secondary {
+    @apply font-body font-medium uppercase bg-transparent text-ink cursor-pointer border-hairline border-ink px-6 py-3 inline-block text-center no-underline;
+    font-size: 12px;
+    letter-spacing: 0.1em;
+  }
+  .tc-btn-secondary:hover {
+    @apply bg-chalk;
+  }
+  .tc-btn-secondary:disabled {
+    @apply text-stone border-stone cursor-not-allowed;
+  }
+  .tc-btn-small {
+    @apply font-body font-medium uppercase bg-transparent text-ink cursor-pointer border-hairline border-ink px-3 py-1.5 inline-block text-center no-underline;
+    font-size: 10px;
+    letter-spacing: 0.1em;
+  }
+  .tc-btn-small:hover {
+    @apply bg-chalk;
+  }
+  .tc-btn-small:disabled {
+    @apply text-stone border-stone cursor-not-allowed;
+  }
+  .tc-input {
+    @apply font-body font-light text-ink bg-white border-hairline border-stone px-3.5 py-2.5 w-full outline-none;
+    font-size: 14px;
+  }
+  .tc-input:focus {
+    @apply border-ink;
+  }
+  .tc-input::placeholder {
+    @apply text-stone;
+  }
+  .tc-table {
+    @apply w-full border-collapse font-body;
+    font-size: 14px;
+  }
+  .tc-table th {
+    @apply font-medium uppercase text-stone text-left px-3 py-2.5 border-b-hairline border-stone;
+    font-size: 10px;
+    letter-spacing: 0.14em;
+  }
+  .tc-table td {
+    @apply font-light text-ink px-3 py-2.5 border-b-hairline border-stone/35 align-top;
+  }
+  .tc-table tbody tr:nth-child(even) td {
+    @apply bg-chalk;
+  }
+  .tc-table tbody tr.tc-row-link {
+    @apply cursor-pointer;
+  }
+  .tc-table tbody tr.tc-row-link:hover td {
+    @apply bg-white;
+  }
+  .tc-divider {
+    @apply border-b-hairline border-stone/35 my-10;
+  }
+}
